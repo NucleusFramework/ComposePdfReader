@@ -47,7 +47,11 @@ class PdfReaderState internal constructor(
     /** Render scale multiplier applied to point-sized dimensions (1f = 72dpi). */
     var renderScale: Float by mutableStateOf(1f)
 
-    suspend fun open(bytes: ByteArray, password: String? = null) = openMutex.withLock {
+    suspend fun open(bytes: ByteArray, password: String? = null) = openSource { openPdfDocument(bytes, password) }
+
+    suspend fun open(path: String, password: String? = null) = openSource { openPdfDocument(path, password) }
+
+    private suspend fun openSource(load: suspend () -> PdfDocument) = openMutex.withLock {
         isLoading = true
         error = null
         try {
@@ -55,7 +59,7 @@ class PdfReaderState internal constructor(
             document = null
             cacheMutex.withLock { cache.clear() }
             thumbCacheMutex.withLock { thumbCache.clear() }
-            val doc = openPdfDocument(bytes, password)
+            val doc = load()
             document = doc
             pageCount = doc.pageCount
             metadata = doc.metadata

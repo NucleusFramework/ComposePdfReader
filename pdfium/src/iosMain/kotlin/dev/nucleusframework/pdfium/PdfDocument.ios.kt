@@ -33,6 +33,7 @@ import dev.nucleusframework.pdfium.native.FPDF_GetPageHeightF
 import dev.nucleusframework.pdfium.native.FPDF_GetPageWidthF
 import dev.nucleusframework.pdfium.native.FPDF_InitLibraryWithConfig
 import dev.nucleusframework.pdfium.native.FPDF_LIBRARY_CONFIG
+import dev.nucleusframework.pdfium.native.FPDF_LoadDocument
 import dev.nucleusframework.pdfium.native.FPDF_LoadMemDocument64
 import dev.nucleusframework.pdfium.native.FPDF_LoadPage
 import dev.nucleusframework.pdfium.native.FPDF_RenderPageBitmap
@@ -109,7 +110,7 @@ internal actual class PdfDocument(
     // PDFium keeps a borrowed reference to the source byte buffer for the document's lifetime.
     // The pin must stay alive until close() or PDFium will dereference freed memory on the
     // next FPDF_LoadPage / FPDF_GetMetaText call.
-    private val pinnedBuffer: Pinned<ByteArray>,
+    private val pinnedBuffer: Pinned<ByteArray>?,
     // Per-document FPDF_FORMHANDLE used for FPDF_FFLDraw widget overlay (signatures, form
     // fields). May be null if PDFium refused init — render falls back to no overlay.
     private val formHandle: CPointer<fpdf_form_handle_t__>?,
@@ -379,7 +380,7 @@ internal actual class PdfDocument(
         if (formHandle != null) FPDFDOC_ExitFormFillEnvironment(formHandle)
         if (formInfoPtr != null) nativeHeap.free(formInfoPtr.rawValue)
         FPDF_CloseDocument(handle)
-        pinnedBuffer.unpin()
+        pinnedBuffer?.unpin()
     }
 }
 
@@ -424,4 +425,16 @@ internal actual suspend fun openPdfDocument(bytes: ByteArray, password: String?)
         val formHandle = FPDFDOC_InitFormFillEnvironment(handle, formInfo.ptr)
         if (formHandle == null) nativeHeap.free(formInfo.rawPtr)
         PdfDocument(handle, pinned, formHandle, if (formHandle != null) formInfo.ptr else null)
+    }
+
+@OptIn(ExperimentalForeignApi::class)
+internal actual suspend fun openPdfDocument(path: String, password: String?): PdfDocument =
+    withContext(pdfiumDispatcher) {
+        PdfiumInit.ensure()
+        val handle = FPDF_LoadDocument(path, password)
+            ?: error("PDFium refused to open document (err=${FPDF_GetLastError()})")
+        val formInfo = nativeHeap.alloc<FPDF_FORMFILLINFO>().apply { version = 2 }
+        val formHandle = FPDFDOC_InitFormFillEnvironment(handle, formInfo.ptr)
+        if (formHandle == null) nativeHeap.free(formInfo.rawPtr)
+        PdfDocument(handle, null, formHandle, if (formHandle != null) formInfo.ptr else null)
     }

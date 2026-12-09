@@ -23,8 +23,7 @@ import org.jetbrains.skia.ImageInfo
  * memory (`peekPixels().addr`).
  */
 internal actual class PdfDocument internal constructor(
-    private val bufferAddr: Long,
-    private val bufferSize: Int,
+    private val source: NativeSource,
     private val handles: LongArray,
     // Per-document FPDF_FORMHANDLE (parallel to [handles]). May be 0 if PDFium refused to
     // init the form-fill environment for that handle; render code falls back to no overlay.
@@ -198,7 +197,10 @@ internal actual class PdfDocument internal constructor(
                 }
             }
         }
-        PdfiumBridge.nFreeBuffer(bufferAddr)
+        when (source) {
+            is NativeSource.Buffer -> PdfiumBridge.nFreeBuffer(source.address)
+            is NativeSource.File -> PdfiumBridge.nCloseFile(source.address)
+        }
         executors.forEach { it.shutdown() }
     }
 
@@ -238,9 +240,39 @@ internal actual suspend fun openPdfDocument(bytes: ByteArray, password: String?)
             // (the handle still returns non-zero) — FPDF_FFLDraw is a no-op for pages with
             // no widgets, so eager init costs only a small struct allocation per document.
             val formHandles = LongArray(POOL_SIZE) { PdfiumBridge.nInitFormEnv(handles[it]) }
-            PdfDocument(bufferAddr, bytes.size, handles, formHandles, dispatchers, executors)
+            PdfDocument(NativeSource.Buffer(bufferAddr), handles, formHandles, dispatchers, executors)
         } catch (t: Throwable) {
             PdfiumBridge.nFreeBuffer(bufferAddr)
+            throw t
+        }
+    }
+
+internal sealed interface NativeSource {
+    class Buffer(val address: Long) : NativeSource
+    class File(val address: Long) : NativeSource
+}
+
+internal actual suspend fun openPdfDocument(path: String, password: String?): PdfDocument =
+    withContext(Pdfium.sharedDispatcher) {
+        val source = PdfiumBridge.nOpenFile(path)
+        if (source == 0L) error("Unable to open PDF file")
+        try {
+            val handles = LongArray(POOL_SIZE)
+            for (i in handles.indices) {
+                val handle = PdfiumBridge.nOpenDocumentFromFile(source, password)
+                if (handle == 0L) {
+                    for (j in 0 until i) PdfiumBridge.nCloseDocument(handles[j])
+                    error("PDFium refused to open document (err=${PdfiumBridge.nGetLastError()})")
+                }
+                handles[i] = handle
+            }
+            val pairs = Array(POOL_SIZE) { Pdfium.newDispatcher() }
+            val dispatchers = Array(POOL_SIZE) { pairs[it].first }
+            val executors = Array(POOL_SIZE) { pairs[it].second }
+            val formHandles = LongArray(POOL_SIZE) { PdfiumBridge.nInitFormEnv(handles[it]) }
+            PdfDocument(NativeSource.File(source), handles, formHandles, dispatchers, executors)
+        } catch (t: Throwable) {
+            PdfiumBridge.nCloseFile(source)
             throw t
         }
     }
