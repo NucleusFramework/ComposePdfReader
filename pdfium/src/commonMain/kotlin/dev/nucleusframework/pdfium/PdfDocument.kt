@@ -9,6 +9,9 @@ internal expect class PdfDocument {
     val pageCount: Int
     val metadata: PdfMetadata
 
+    suspend fun outline(): List<PdfOutlineEntry>
+    suspend fun pageBoxes(pageIndex: Int): PageBoxes
+
     suspend fun pageSize(pageIndex: Int): PageSize
 
     /**

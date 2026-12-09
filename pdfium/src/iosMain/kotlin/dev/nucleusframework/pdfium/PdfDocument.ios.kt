@@ -15,6 +15,7 @@ import dev.nucleusframework.pdfium.native.FPDFText_GetRect
 import dev.nucleusframework.pdfium.native.FPDFText_GetText
 import dev.nucleusframework.pdfium.native.FPDFText_GetUnicode
 import dev.nucleusframework.pdfium.native.FPDFText_LoadPage
+import kotlinx.cinterop.FloatVar
 import kotlinx.cinterop.DoubleVar
 import kotlinx.cinterop.value
 import dev.nucleusframework.pdfium.native.FORM_OnAfterLoadPage
@@ -34,6 +35,12 @@ import dev.nucleusframework.pdfium.native.FPDF_GetPageWidthF
 import dev.nucleusframework.pdfium.native.FPDF_InitLibraryWithConfig
 import dev.nucleusframework.pdfium.native.FPDF_LIBRARY_CONFIG
 import dev.nucleusframework.pdfium.native.FPDF_LoadMemDocument64
+import dev.nucleusframework.pdfium.native.FPDFBookmark_GetFirstChild
+import dev.nucleusframework.pdfium.native.FPDFBookmark_GetNextSibling
+import dev.nucleusframework.pdfium.native.FPDFBookmark_GetTitle
+import dev.nucleusframework.pdfium.native.FPDFBookmark_GetDest
+import dev.nucleusframework.pdfium.native.FPDFPage_GetMediaBox
+import dev.nucleusframework.pdfium.native.FPDFPage_GetCropBox
 import dev.nucleusframework.pdfium.native.FPDF_LoadPage
 import dev.nucleusframework.pdfium.native.FPDF_RenderPageBitmap
 import cnames.structs.fpdf_document_t__
@@ -125,6 +132,49 @@ internal actual class PdfDocument(
         creator = readMetaTag(handle, "Creator"),
         producer = readMetaTag(handle, "Producer"),
     )
+
+    actual suspend fun outline(): List<PdfOutlineEntry> = withContext(pdfiumDispatcher) {
+        val result = mutableListOf<PdfOutlineEntry>()
+        val visited = mutableSetOf<CPointer<cnames.structs.fpdf_bookmark_t__>>()
+        fun walk(parent: CPointer<cnames.structs.fpdf_bookmark_t__>?, depth: Int) {
+            var node = FPDFBookmark_GetFirstChild(handle, parent)
+            while (node != null) {
+                val current = node
+                // A malformed bookmark tree may contain cycles.
+                if (!visited.add(current)) break
+                val title = memScoped {
+                    val size = FPDFBookmark_GetTitle(current, null, 0u).toInt()
+                    if (size <= 2) "" else {
+                        val buffer = allocArray<ByteVar>(size)
+                        FPDFBookmark_GetTitle(current, buffer, size.convert())
+                        ByteArray(size - 2) { buffer[it] }.decodeUtf16LE()
+                    }
+                }
+                val dest = FPDFBookmark_GetDest(handle, current)
+                val page = if (dest == null) -1 else FPDFDest_GetDestPageIndex(handle, dest)
+                result.add(PdfOutlineEntry(title, page, depth))
+                walk(current, depth + 1)
+                node = FPDFBookmark_GetNextSibling(handle, current)
+            }
+        }
+        walk(null, 0)
+        result
+    }
+
+    actual suspend fun pageBoxes(pageIndex: Int): PageBoxes = withContext(pdfiumDispatcher) {
+        val page = FPDF_LoadPage(handle, pageIndex) ?: return@withContext PageBoxes(null, null)
+        try {
+            memScoped {
+                val l = alloc<FloatVar>(); val b = alloc<FloatVar>()
+                val r = alloc<FloatVar>(); val t = alloc<FloatVar>()
+                val media = if (FPDFPage_GetMediaBox(page, l.ptr, b.ptr, r.ptr, t.ptr) != 0)
+                    PdfBox(l.value, b.value, r.value, t.value) else null
+                val crop = if (FPDFPage_GetCropBox(page, l.ptr, b.ptr, r.ptr, t.ptr) != 0)
+                    PdfBox(l.value, b.value, r.value, t.value) else null
+                PageBoxes(media, crop)
+            }
+        } finally { FPDF_ClosePage(page) }
+    }
 
     actual suspend fun pageSize(pageIndex: Int): PageSize = withContext(pdfiumDispatcher) {
         val page = FPDF_LoadPage(handle, pageIndex) ?: return@withContext PageSize(0f, 0f)
