@@ -385,7 +385,7 @@ Java_dev_nucleusframework_pdfium_jvm_PdfiumBridge_nOpenFile(JNIEnv* env, jclass,
     if (fseeko(file, 0, SEEK_END) != 0) { fclose(file); return 0; }
     auto length = ftello(file);
 #endif
-    if (length < 0 || static_cast<uint64_t>(length) > std::numeric_limits<unsigned long>::max()) {
+    if (length < 0 || static_cast<uint64_t>(length) > (std::numeric_limits<unsigned long>::max)()) {
         fclose(file);
         return 0;
     }
