@@ -40,6 +40,7 @@ import dev.nucleusframework.pdfium.native.FPDFBookmark_GetNextSibling
 import dev.nucleusframework.pdfium.native.FPDFBookmark_GetTitle
 import dev.nucleusframework.pdfium.native.FPDFBookmark_GetDest
 import dev.nucleusframework.pdfium.native.FPDFPage_GetMediaBox
+import dev.nucleusframework.pdfium.native.FPDF_GetPageBoundingBox
 import dev.nucleusframework.pdfium.native.FPDFPage_GetCropBox
 import dev.nucleusframework.pdfium.native.FPDF_LoadPage
 import dev.nucleusframework.pdfium.native.FPDF_RenderPageBitmap
@@ -171,7 +172,11 @@ internal actual class PdfDocument(
                     PdfBox(l.value, b.value, r.value, t.value) else null
                 val crop = if (FPDFPage_GetCropBox(page, l.ptr, b.ptr, r.ptr, t.ptr) != 0)
                     PdfBox(l.value, b.value, r.value, t.value) else null
-                PageBoxes(media, crop)
+                // The bounding box follows inheritance from the page tree; the two above don't.
+                val visible = alloc<FS_RECTF>()
+                val shown = if (FPDF_GetPageBoundingBox(page, visible.ptr) != 0)
+                    PdfBox(visible.left, visible.bottom, visible.right, visible.top) else null
+                PageBoxes(media, crop, shown)
             }
         } finally { FPDF_ClosePage(page) }
     }

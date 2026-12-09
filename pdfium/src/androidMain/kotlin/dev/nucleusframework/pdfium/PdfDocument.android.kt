@@ -47,7 +47,7 @@ internal actual class PdfDocument internal constructor(
             val values = PdfiumBridge.nPageBoxes(page) ?: return@withContext PageBoxes(null, null)
             fun box(offset: Int): PdfBox? = if (values[offset].isNaN()) null else
                 PdfBox(values[offset], values[offset + 1], values[offset + 2], values[offset + 3])
-            PageBoxes(box(0), box(4))
+            PageBoxes(box(0), box(4), box(8))
         } finally { PdfiumBridge.nClosePage(page) }
     }
 
