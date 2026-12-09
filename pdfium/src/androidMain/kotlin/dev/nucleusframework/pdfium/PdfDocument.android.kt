@@ -224,8 +224,21 @@ internal sealed interface NativeSource {
     class File(val address: Long) : NativeSource
 }
 
-internal actual suspend fun openPdfDocument(path: String, password: String?): PdfDocument =
-    withContext(Pdfium.sharedDispatcher) {
+internal actual suspend fun openPdfDocument(path: String, password: String?): PdfDocument {
+    // The native open can't be interrupted, so a caller cancelled while it runs still gets to the
+    // end of it, and withContext then drops the finished document. Close it here, or its file
+    // stays open (and locked, on Windows) for the life of the process.
+    var opened: PdfDocument? = null
+    try {
+        return withContext(Pdfium.sharedDispatcher) { openPdfFile(path, password).also { opened = it } }
+    } catch (cancelled: kotlinx.coroutines.CancellationException) {
+        opened?.close()
+        throw cancelled
+    }
+}
+
+private fun openPdfFile(path: String, password: String?): PdfDocument =
+    run {
         val source = PdfiumBridge.nOpenFile(path)
         if (source == 0L) error("Unable to open PDF file")
         try {

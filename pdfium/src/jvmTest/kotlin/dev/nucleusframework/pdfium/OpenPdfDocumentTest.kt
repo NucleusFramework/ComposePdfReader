@@ -2,6 +2,8 @@ package dev.nucleusframework.pdfium
 
 import kotlin.test.Test
 import kotlin.test.assertFailsWith
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 
 class OpenPdfDocumentTest {
@@ -66,6 +68,44 @@ class OpenPdfDocumentTest {
         val after = descriptorCount()
         if (before != null && after != null) kotlin.test.assertTrue(after <= before + 5)
         java.nio.file.Files.delete(path)
+    }
+
+    // Readers keep a document open while the user works with their files; on Windows the
+    // file must still be renamable and deletable, as it is on POSIX systems.
+    @Test
+    fun anOpenFileCanBeRenamedAndDeleted() = runBlocking {
+        val dir = java.nio.file.Files.createTempDirectory("pdfium")
+        val path = dir.resolve("book.pdf")
+        java.nio.file.Files.write(path, minimalPdf())
+        val doc = openPdfDocument(path.toString(), null)
+        try {
+            val renamed = java.nio.file.Files.move(path, dir.resolve("renamed.pdf"))
+            java.nio.file.Files.delete(renamed)
+            kotlin.test.assertEquals(1, doc.pageCount)
+        } finally {
+            doc.close()
+            java.nio.file.Files.delete(dir)
+        }
+    }
+
+    // The native open can't be interrupted; a caller cancelled meanwhile must not leave the
+    // finished document, and its open file, behind.
+    @Test
+    fun cancellingAnOpenClosesTheFile() = runBlocking {
+        val descriptors = java.nio.file.Paths.get("/proc/self/fd")
+        if (!java.nio.file.Files.isDirectory(descriptors)) return@runBlocking
+        val path = slowToOpenPdf()
+        fun openOnIt(): Long = java.nio.file.Files.list(descriptors).use { list ->
+            list.filter { runCatching { java.nio.file.Files.readSymbolicLink(it) == path }.getOrDefault(false) }.count()
+        }
+        try {
+            repeat(5) {
+                val job = launch(kotlinx.coroutines.Dispatchers.Default) { openPdfDocument(path.toString(), null) }
+                while (openOnIt() == 0L && job.isActive) Thread.onSpinWait()
+                job.cancelAndJoin()
+                kotlin.test.assertEquals(0L, openOnIt(), "the file is still open after a cancelled open")
+            }
+        } finally { java.nio.file.Files.delete(path) }
     }
 
     @Test
@@ -138,3 +178,21 @@ private fun encryptedPdf(): ByteArray = java.util.Base64.getDecoder().decode(
     "NmViNDkxNDBhNDU3PiA8MzdlZjNkYzNlZmI2OGZmNjNkMTU2ZWI0OTE0MGE0NTc+IF0KL0VuY3J5cHQgNSAwIFIKPj4Kc3RhcnR4" +
     "cmVmCjQ3NgolJUVPRgo="
 )
+
+/**
+ * A one-page PDF followed by 96 MB of zeros and no cross-reference table, so pdfium has to
+ * scan the whole file to rebuild it: an open slow enough to cancel while it runs.
+ */
+private fun slowToOpenPdf(): java.nio.file.Path {
+    val path = java.nio.file.Files.createTempFile("slow", ".pdf")
+    val head = "%PDF-1.4\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n" +
+        "2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n" +
+        "3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >>\nendobj\n"
+    val tail = "\ntrailer\n<< /Root 1 0 R >>\n%%EOF\n"
+    java.io.RandomAccessFile(path.toFile(), "rw").use { file ->
+        file.write(head.encodeToByteArray())
+        file.seek(96L * 1024 * 1024)
+        file.write(tail.encodeToByteArray())
+    }
+    return path
+}

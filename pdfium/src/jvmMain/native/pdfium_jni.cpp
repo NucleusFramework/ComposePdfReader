@@ -13,6 +13,14 @@
 #include <unordered_map>
 #include <vector>
 
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
+#include <fcntl.h>
+#include <io.h>
+#endif
+
 #include "fpdfview.h"
 #include "fpdf_doc.h"
 #include "fpdf_formfill.h"
@@ -370,7 +378,16 @@ Java_dev_nucleusframework_pdfium_jvm_PdfiumBridge_nOpenFile(JNIEnv* env, jclass,
     if (!chars) return 0;
     std::wstring wide(reinterpret_cast<const wchar_t*>(chars), env->GetStringLength(path));
     env->ReleaseStringChars(path, chars);
-    FILE* file = _wfopen(wide.c_str(), L"rb");
+    // _wfopen doesn't share delete access, so while a document is open its file couldn't be
+    // renamed, moved or deleted. Open the handle ourselves with full sharing, as POSIX behaves.
+    HANDLE handle = CreateFileW(wide.c_str(), GENERIC_READ,
+                                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+                                OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (handle == INVALID_HANDLE_VALUE) return 0;
+    int descriptor = _open_osfhandle(reinterpret_cast<intptr_t>(handle), _O_RDONLY | _O_BINARY);
+    if (descriptor == -1) { CloseHandle(handle); return 0; }
+    FILE* file = _fdopen(descriptor, "rb");
+    if (!file) { _close(descriptor); return 0; }
 #else
     const char* chars = env->GetStringUTFChars(path, nullptr);
     if (!chars) return 0;
