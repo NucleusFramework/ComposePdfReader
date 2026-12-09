@@ -10,11 +10,14 @@
 #include <string>
 #include <unordered_map>
 #include <vector>
+#include <unordered_set>
+#include <limits>
 
 #include "fpdfview.h"
 #include "fpdf_doc.h"
 #include "fpdf_formfill.h"
 #include "fpdf_text.h"
+#include "fpdf_transformpage.h"
 
 namespace {
 
@@ -344,6 +347,72 @@ Java_dev_nucleusframework_pdfium_jvm_PdfiumBridge_nCloseFormEnv(
         JNIEnv*, jclass, jlong form) {
     if (form == 0) return;
     FPDFDOC_ExitFormFillEnvironment(reinterpret_cast<FPDF_FORMHANDLE>(form));
+}
+
+struct OutlineItem {
+    std::vector<unsigned short> title;
+    int page;
+    int depth;
+};
+
+static void collectOutline(FPDF_DOCUMENT doc, FPDF_BOOKMARK parent, int depth,
+                           std::unordered_set<FPDF_BOOKMARK>& visited,
+                           std::vector<OutlineItem>& items) {
+    for (auto node = FPDFBookmark_GetFirstChild(doc, parent); node;
+         node = FPDFBookmark_GetNextSibling(doc, node)) {
+        if (!visited.insert(node).second) break;
+        unsigned long size = FPDFBookmark_GetTitle(node, nullptr, 0);
+        std::vector<unsigned short> title((size + 1) / 2);
+        if (size) FPDFBookmark_GetTitle(node, title.data(), size);
+        if (!title.empty() && title.back() == 0) title.pop_back();
+        auto dest = FPDFBookmark_GetDest(doc, node);
+        int page = dest ? FPDFDest_GetDestPageIndex(doc, dest) : -1;
+        items.push_back({std::move(title), page, depth});
+        collectOutline(doc, node, depth + 1, visited, items);
+    }
+}
+
+JNIEXPORT jobjectArray JNICALL
+Java_dev_nucleusframework_pdfium_jvm_PdfiumBridge_nOutline(JNIEnv* env, jclass, jlong address) {
+    auto doc = reinterpret_cast<FPDF_DOCUMENT>(address);
+    if (!doc) return nullptr;
+    std::vector<OutlineItem> items;
+    std::unordered_set<FPDF_BOOKMARK> visited;
+    collectOutline(doc, nullptr, 0, visited, items);
+    auto objectClass = env->FindClass("java/lang/Object");
+    auto integerClass = env->FindClass("java/lang/Integer");
+    auto valueOf = env->GetStaticMethodID(integerClass, "valueOf", "(I)Ljava/lang/Integer;");
+    auto result = env->NewObjectArray(static_cast<jsize>(items.size() * 3), objectClass, nullptr);
+    for (size_t i = 0; i < items.size(); ++i) {
+        auto& item = items[i];
+        auto title = env->NewString(reinterpret_cast<const jchar*>(item.title.data()), static_cast<jsize>(item.title.size()));
+        auto page = env->CallStaticObjectMethod(integerClass, valueOf, item.page);
+        auto depth = env->CallStaticObjectMethod(integerClass, valueOf, item.depth);
+        env->SetObjectArrayElement(result, i * 3, title);
+        env->SetObjectArrayElement(result, i * 3 + 1, page);
+        env->SetObjectArrayElement(result, i * 3 + 2, depth);
+        env->DeleteLocalRef(title); env->DeleteLocalRef(page); env->DeleteLocalRef(depth);
+    }
+    return result;
+}
+
+JNIEXPORT jfloatArray JNICALL
+Java_dev_nucleusframework_pdfium_jvm_PdfiumBridge_nPageBoxes(JNIEnv* env, jclass, jlong address) {
+    auto page = reinterpret_cast<FPDF_PAGE>(address);
+    if (!page) return nullptr;
+    float values[12];
+    for (float& value : values) value = std::numeric_limits<float>::quiet_NaN();
+    FPDFPage_GetMediaBox(page, &values[0], &values[1], &values[2], &values[3]);
+    FPDFPage_GetCropBox(page, &values[4], &values[5], &values[6], &values[7]);
+    // The two calls above read only the page's own dictionary; the bounding box follows
+    // inheritance from the page tree, so it is what the page actually renders.
+    FS_RECTF visible;
+    if (FPDF_GetPageBoundingBox(page, &visible)) {
+        values[8] = visible.left; values[9] = visible.bottom; values[10] = visible.right; values[11] = visible.top;
+    }
+    auto result = env->NewFloatArray(12);
+    env->SetFloatArrayRegion(result, 0, 12, values);
+    return result;
 }
 
 /**

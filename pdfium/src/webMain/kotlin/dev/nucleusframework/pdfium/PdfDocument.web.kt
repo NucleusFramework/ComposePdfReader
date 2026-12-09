@@ -26,6 +26,12 @@ internal actual class PdfDocument internal constructor(
     actual val pageCount: Int,
     actual val metadata: PdfMetadata,
 ) {
+    // Not yet bridged through the worker.
+    actual suspend fun outline(): List<PdfOutlineEntry> = emptyList()
+
+    // Not yet bridged through the worker.
+    actual suspend fun pageBoxes(pageIndex: Int): PageBoxes = PageBoxes(null, null)
+
     actual suspend fun pageSize(pageIndex: Int): PageSize {
         val r = pageSize(docPtr, pageIndex).awaitTyped<PageSizeResult>()
         return PageSize(r.widthPoints, r.heightPoints)
