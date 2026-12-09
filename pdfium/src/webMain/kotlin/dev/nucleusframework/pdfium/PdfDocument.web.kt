@@ -113,3 +113,6 @@ internal actual suspend fun openPdfDocument(bytes: ByteArray, password: String?)
         ),
     )
 }
+
+internal actual suspend fun openPdfDocument(path: String, password: String?): PdfDocument =
+    throw UnsupportedOperationException("Opening a file path is not supported on the web")

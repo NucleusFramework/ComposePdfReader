@@ -476,6 +476,7 @@ class PdfReaderState {
 
     // --- Intents ---
     suspend fun open(bytes: ByteArray, password: String? = null)
+    suspend fun open(path: String, password: String? = null) // JVM, Android and iOS: read on demand
     suspend fun pageSize(pageIndex: Int): PageSize?
     suspend fun pageText(pageIndex: Int): String
     suspend fun pageTextLayout(pageIndex: Int): PageTextLayout?
