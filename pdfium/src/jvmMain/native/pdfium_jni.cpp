@@ -64,7 +64,61 @@ std::string readMeta(FPDF_DOCUMENT doc, const char* tag) {
 
 jstring toJString(JNIEnv* env, const std::string& s) {
     if (s.empty()) return nullptr;
-    return env->NewStringUTF(s.c_str());
+    // Decode UTF-8 into UTF-16 code units, replacing any invalid byte sequences with U+FFFD,
+    // so NewString never aborts ART CheckJNI on non-Modified-UTF-8 PDF bytes (e.g. raw URI bytes).
+    std::vector<jchar> out;
+    out.reserve(s.size());
+    const size_t n = s.size();
+    size_t i = 0;
+    while (i < n) {
+        const uint8_t b = static_cast<uint8_t>(s[i]);
+        if (b < 0x80) {
+            out.push_back(static_cast<jchar>(b));
+            ++i;
+        } else if ((b & 0xE0) == 0xC0 && i + 1 < n) {
+            const uint8_t b1 = static_cast<uint8_t>(s[i + 1]);
+            const uint32_t cp = ((b & 0x1Fu) << 6) | (b1 & 0x3Fu);
+            if ((b1 & 0xC0) == 0x80 && cp >= 0x80) {
+                out.push_back(static_cast<jchar>(cp));
+                i += 2;
+            } else {
+                out.push_back(0xFFFD);
+                ++i;
+            }
+        } else if ((b & 0xF0) == 0xE0 && i + 2 < n) {
+            const uint8_t b1 = static_cast<uint8_t>(s[i + 1]);
+            const uint8_t b2 = static_cast<uint8_t>(s[i + 2]);
+            const uint32_t cp = ((b & 0x0Fu) << 12) | ((b1 & 0x3Fu) << 6) | (b2 & 0x3Fu);
+            if ((b1 & 0xC0) == 0x80 && (b2 & 0xC0) == 0x80 &&
+                cp >= 0x800 && !(cp >= 0xD800 && cp <= 0xDFFF)) {
+                out.push_back(static_cast<jchar>(cp));
+                i += 3;
+            } else {
+                out.push_back(0xFFFD);
+                ++i;
+            }
+        } else if ((b & 0xF8) == 0xF0 && i + 3 < n) {
+            const uint8_t b1 = static_cast<uint8_t>(s[i + 1]);
+            const uint8_t b2 = static_cast<uint8_t>(s[i + 2]);
+            const uint8_t b3 = static_cast<uint8_t>(s[i + 3]);
+            const uint32_t cp = ((b & 0x07u) << 18) | ((b1 & 0x3Fu) << 12) |
+                                ((b2 & 0x3Fu) << 6) | (b3 & 0x3Fu);
+            if ((b1 & 0xC0) == 0x80 && (b2 & 0xC0) == 0x80 && (b3 & 0xC0) == 0x80 &&
+                cp >= 0x10000 && cp <= 0x10FFFF) {
+                const uint32_t adj = cp - 0x10000u;
+                out.push_back(static_cast<jchar>(0xD800u + (adj >> 10)));
+                out.push_back(static_cast<jchar>(0xDC00u + (adj & 0x3FFu)));
+                i += 4;
+            } else {
+                out.push_back(0xFFFD);
+                ++i;
+            }
+        } else {
+            out.push_back(0xFFFD);
+            ++i;
+        }
+    }
+    return env->NewString(out.data(), static_cast<jsize>(out.size()));
 }
 
 // UTF-16 → UTF-8 (BMP + surrogate pair support).
