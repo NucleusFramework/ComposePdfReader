@@ -68,6 +68,11 @@ class PdfReaderState internal constructor(
         }
     }
 
+    suspend fun outline(): List<PdfOutlineEntry> = document?.outline().orEmpty()
+
+    suspend fun pageBoxes(pageIndex: Int): PageBoxes? =
+        if (pageIndex in 0 until pageCount) document?.pageBoxes(pageIndex) else null
+
     /** Page dimensions in points, or null if the document isn't open or the index is out of range. */
     suspend fun pageSize(pageIndex: Int): PageSize? =
         document?.pageSize(pageIndex)

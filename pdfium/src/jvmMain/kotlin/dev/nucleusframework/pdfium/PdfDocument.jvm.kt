@@ -45,6 +45,22 @@ internal actual class PdfDocument internal constructor(
     private val nextSlot = AtomicInteger(0)
     private fun pickSlot(): Int = (nextSlot.getAndIncrement() and Int.MAX_VALUE) % handles.size
 
+    actual suspend fun outline(): List<PdfOutlineEntry> = withContext(dispatchers[0]) {
+        val values = PdfiumBridge.nOutline(handles[0]) ?: return@withContext emptyList()
+        values.toList().chunked(3).map { PdfOutlineEntry(it[0] as String, it[1] as Int, it[2] as Int) }
+    }
+
+    actual suspend fun pageBoxes(pageIndex: Int): PageBoxes = withContext(dispatchers[0]) {
+        val page = PdfiumBridge.nLoadPage(handles[0], pageIndex)
+        if (page == 0L) return@withContext PageBoxes(null, null)
+        try {
+            val values = PdfiumBridge.nPageBoxes(page) ?: return@withContext PageBoxes(null, null)
+            fun box(offset: Int): PdfBox? = if (values[offset].isNaN()) null else
+                PdfBox(values[offset], values[offset + 1], values[offset + 2], values[offset + 3])
+            PageBoxes(box(0), box(4), box(8))
+        } finally { PdfiumBridge.nClosePage(page) }
+    }
+
     actual suspend fun pageSize(pageIndex: Int): PageSize {
         val slot = pickSlot()
         return withContext(dispatchers[slot]) {
