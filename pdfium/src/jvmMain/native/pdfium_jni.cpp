@@ -5,11 +5,21 @@
 
 #include <jni.h>
 #include <cstdint>
+#include <cstdio>
+#include <limits>
 #include <cstring>
 #include <mutex>
 #include <string>
 #include <unordered_map>
 #include <vector>
+
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
+#include <fcntl.h>
+#include <io.h>
+#endif
 
 #include "fpdfview.h"
 #include "fpdf_doc.h"
@@ -344,6 +354,83 @@ Java_dev_nucleusframework_pdfium_jvm_PdfiumBridge_nCloseFormEnv(
         JNIEnv*, jclass, jlong form) {
     if (form == 0) return;
     FPDFDOC_ExitFormFillEnvironment(reinterpret_cast<FPDF_FORMHANDLE>(form));
+}
+
+struct FileSource {
+    FILE* file;
+    FPDF_FILEACCESS access;
+};
+
+static int readFileBlock(void* param, unsigned long position, unsigned char* buffer, unsigned long size) {
+    auto* source = static_cast<FileSource*>(param);
+#ifdef _WIN32
+    if (_fseeki64(source->file, position, SEEK_SET) != 0) return 0;
+#else
+    if (fseeko(source->file, static_cast<off_t>(position), SEEK_SET) != 0) return 0;
+#endif
+    return fread(buffer, 1, size, source->file) == size ? 1 : 0;
+}
+
+JNIEXPORT jlong JNICALL
+Java_dev_nucleusframework_pdfium_jvm_PdfiumBridge_nOpenFile(JNIEnv* env, jclass, jstring path) {
+#ifdef _WIN32
+    const jchar* chars = env->GetStringChars(path, nullptr);
+    if (!chars) return 0;
+    std::wstring wide(reinterpret_cast<const wchar_t*>(chars), env->GetStringLength(path));
+    env->ReleaseStringChars(path, chars);
+    // _wfopen doesn't share delete access, so while a document is open its file couldn't be
+    // renamed, moved or deleted. Open the handle ourselves with full sharing, as POSIX behaves.
+    HANDLE handle = CreateFileW(wide.c_str(), GENERIC_READ,
+                                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+                                OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (handle == INVALID_HANDLE_VALUE) return 0;
+    int descriptor = _open_osfhandle(reinterpret_cast<intptr_t>(handle), _O_RDONLY | _O_BINARY);
+    if (descriptor == -1) { CloseHandle(handle); return 0; }
+    FILE* file = _fdopen(descriptor, "rb");
+    if (!file) { _close(descriptor); return 0; }
+#else
+    const char* chars = env->GetStringUTFChars(path, nullptr);
+    if (!chars) return 0;
+    FILE* file = fopen(chars, "rb");
+    env->ReleaseStringUTFChars(path, chars);
+#endif
+    if (!file) return 0;
+#ifdef _WIN32
+    if (_fseeki64(file, 0, SEEK_END) != 0) { fclose(file); return 0; }
+    auto length = _ftelli64(file);
+#else
+    if (fseeko(file, 0, SEEK_END) != 0) { fclose(file); return 0; }
+    auto length = ftello(file);
+#endif
+    if (length < 0 || static_cast<uint64_t>(length) > (std::numeric_limits<unsigned long>::max)()) {
+        fclose(file);
+        return 0;
+    }
+    auto* source = new FileSource{file, {}};
+    source->access.m_FileLen = static_cast<unsigned long>(length);
+    source->access.m_GetBlock = readFileBlock;
+    source->access.m_Param = source;
+    return reinterpret_cast<jlong>(source);
+}
+
+JNIEXPORT jlong JNICALL
+Java_dev_nucleusframework_pdfium_jvm_PdfiumBridge_nOpenDocumentFromFile(
+        JNIEnv* env, jclass, jlong address, jstring password) {
+    ensureInit();
+    auto* source = reinterpret_cast<FileSource*>(address);
+    if (!source) return 0;
+    const char* pwd = password ? env->GetStringUTFChars(password, nullptr) : nullptr;
+    auto doc = FPDF_LoadCustomDocument(&source->access, pwd);
+    if (pwd) env->ReleaseStringUTFChars(password, pwd);
+    return reinterpret_cast<jlong>(doc);
+}
+
+JNIEXPORT void JNICALL
+Java_dev_nucleusframework_pdfium_jvm_PdfiumBridge_nCloseFile(JNIEnv*, jclass, jlong address) {
+    auto* source = reinterpret_cast<FileSource*>(address);
+    if (!source) return;
+    fclose(source->file);
+    delete source;
 }
 
 /**

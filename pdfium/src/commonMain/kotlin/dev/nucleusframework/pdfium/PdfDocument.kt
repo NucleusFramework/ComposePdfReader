@@ -35,6 +35,7 @@ internal expect class PdfDocument {
 }
 
 internal expect suspend fun openPdfDocument(bytes: ByteArray, password: String?): PdfDocument
+internal expect suspend fun openPdfDocument(path: String, password: String?): PdfDocument
 
 data class PageSize(val widthPoints: Float, val heightPoints: Float) {
     val aspectRatio: Float get() = if (heightPoints <= 0f) 1f else widthPoints / heightPoints
